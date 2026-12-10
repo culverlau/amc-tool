@@ -367,8 +367,13 @@ def main():
     ap.add_argument("--theater-ids", help="comma-separated AMC theater ids, bypassing the Supabase follower query")
     ap.add_argument("--dry-run", action="store_true", help="fetch and report, skip Storage upload")
     ap.add_argument("--save-local", metavar="DIR", help="also write theater-{id}.json/index.json to DIR")
+    ap.add_argument("--list-ids", action="store_true", help="print the followed theater ids as a JSON array and exit (used by the workflow to fan out one job per theater)")
     ap.add_argument("--peek", action="store_true", help="temporary fetch for a non-followed theater: upload to peek/, skip last_fetched_at and index.json (needs --theater-ids)")
     args = ap.parse_args()
+
+    if args.list_ids:
+        print(json.dumps(sorted(get_followed_theaters())))
+        return 0
 
     if args.peek and not args.theater_ids:
         print("Error: --peek requires --theater-ids")
