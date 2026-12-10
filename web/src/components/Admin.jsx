@@ -3,10 +3,14 @@ import {
   listAllProfiles,
   updateUserStatus,
   updateUserSnipeCap,
+  updateUserTheaterCap,
+  deleteUser,
+  getUserStats,
   getAppSettings,
   updateAppSettings,
 } from '@amc/shared'
 import { supabase } from '../supabase'
+import { ADMIN_EMAIL } from '../config'
 
 const REPO = 'culverlau/amc-tool'
 const WORKFLOWS = ['fetch-showtimes.yml', 'sniper.yml', 'sync-theaters.yml', 'refresh-rt.yml']
@@ -100,6 +104,7 @@ function AppSettingsSection() {
       const updated = await updateAppSettings(supabase, {
         max_active_users: Number(settings.max_active_users),
         default_snipe_cap: Number(settings.default_snipe_cap),
+        default_theater_cap: Number(settings.default_theater_cap),
       })
       setSettings(updated)
     } catch (e) {
@@ -120,6 +125,14 @@ function AppSettingsSection() {
           <input
             type="number" min={0} value={settings.max_active_users}
             onChange={(e) => setSettings((s) => ({ ...s, max_active_users: e.target.value }))}
+            className="w-24 bg-gray-800 text-white text-center rounded-lg px-2 py-1.5 text-sm font-mono border border-gray-700 focus:border-gray-500 focus:outline-none"
+          />
+        </label>
+        <label className="flex items-center justify-between gap-3">
+          <span className="text-gray-400 text-sm">Default theater cap</span>
+          <input
+            type="number" min={0} value={settings.default_theater_cap}
+            onChange={(e) => setSettings((s) => ({ ...s, default_theater_cap: e.target.value }))}
             className="w-24 bg-gray-800 text-white text-center rounded-lg px-2 py-1.5 text-sm font-mono border border-gray-700 focus:border-gray-500 focus:outline-none"
           />
         </label>
@@ -146,9 +159,13 @@ function AppSettingsSection() {
 function UsersSection() {
   const [profiles, setProfiles] = useState(null)
   const [pending, setPending] = useState(null)
+  const [stats, setStats] = useState({}) // user_id -> usage counts
 
   function load() {
     listAllProfiles(supabase).then(setProfiles).catch(() => setProfiles([]))
+    getUserStats(supabase)
+      .then((rows) => setStats(Object.fromEntries(rows.map((r) => [r.user_id, r]))))
+      .catch((e) => console.error('[admin] user stats failed', e))
   }
 
   useEffect(load, [])
@@ -174,12 +191,57 @@ function UsersSection() {
     }
   }
 
+  async function changeTheaterCap(userId, value) {
+    try {
+      await updateUserTheaterCap(supabase, userId, Number(value))
+      setProfiles((prev) => prev.map((p) => (p.id === userId ? { ...p, theater_cap: Number(value) } : p)))
+    } catch (e) {
+      console.error('[admin] theater cap update failed', e)
+    }
+  }
+
+  async function remove(p) {
+    if (!window.confirm(`Remove ${p.email}? This deletes their account, theaters, watchlist and alerts.`)) return
+    setPending(p.id)
+    try {
+      await deleteUser(supabase, p.id)
+      load()
+    } catch (e) {
+      console.error('[admin] delete user failed', e)
+    } finally {
+      setPending(null)
+    }
+  }
+
   if (profiles === null) return <p className="text-gray-600 text-sm">Loading users...</p>
 
   const waitlisted = profiles.filter((p) => p.status === 'waitlisted')
+  const weekAgo = Date.now() - 7 * 24 * 3600 * 1000
+  const rows = Object.values(stats)
+  const summary = [
+    ['Users', profiles.length],
+    ['Active', profiles.filter((p) => p.status === 'active').length],
+    ['Waitlisted', waitlisted.length],
+    ['New (7d)', profiles.filter((p) => new Date(p.created_at).getTime() > weekAgo).length],
+    ['Theater follows', rows.reduce((n, r) => n + Number(r.theaters), 0)],
+    ['Active snipes', rows.reduce((n, r) => n + Number(r.active_snipes), 0)],
+    ['Alerts (30d)', rows.reduce((n, r) => n + Number(r.alerts_30d), 0)],
+  ]
 
   return (
     <>
+      <section>
+        <h3 className="text-xs text-gray-500 uppercase tracking-wider mb-3">User stats</h3>
+        <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+          {summary.map(([label, value]) => (
+            <div key={label} className="bg-gray-900 border border-gray-800 rounded-xl p-3">
+              <p className="text-white text-lg font-semibold font-mono">{value}</p>
+              <p className="text-gray-500 text-xs">{label}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
       {waitlisted.length > 0 && (
         <section>
           <h3 className="text-xs text-gray-500 uppercase tracking-wider mb-3">Waitlist</h3>
@@ -212,15 +274,40 @@ function UsersSection() {
                 <div className="min-w-0">
                   <p className="text-gray-200 text-sm truncate">{p.display_name || p.email}</p>
                   <p className="text-gray-600 text-xs">{p.email} · {p.status} · joined {new Date(p.created_at).toLocaleDateString()}</p>
+                  {stats[p.id] && (
+                    <p className="text-gray-600 text-xs">
+                      {stats[p.id].theaters} theaters · {stats[p.id].active_snipes} snipes · {stats[p.id].wishlist} wishlisted · {stats[p.id].alerts_30d} alerts (30d)
+                      {stats[p.id].last_alert_at && ` · last ${new Date(stats[p.id].last_alert_at).toLocaleDateString()}`}
+                    </p>
+                  )}
                 </div>
-                <label className="flex items-center gap-1.5 flex-shrink-0">
-                  <span className="text-gray-600 text-xs">cap</span>
-                  <input
-                    type="number" min={0} defaultValue={p.snipe_cap}
-                    onBlur={(e) => changeSnipeCap(p.id, e.target.value)}
-                    className="w-16 bg-gray-800 text-white text-center rounded-lg px-1.5 py-1 text-xs font-mono border border-gray-700 focus:border-gray-500 focus:outline-none"
-                  />
-                </label>
+                <div className="flex items-center gap-3 flex-shrink-0">
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-gray-600 text-xs">snipes</span>
+                    <input
+                      type="number" min={0} defaultValue={p.snipe_cap}
+                      onBlur={(e) => changeSnipeCap(p.id, e.target.value)}
+                      className="w-14 bg-gray-800 text-white text-center rounded-lg px-1.5 py-1 text-xs font-mono border border-gray-700 focus:border-gray-500 focus:outline-none"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-gray-600 text-xs">theaters</span>
+                    <input
+                      type="number" min={0} defaultValue={p.theater_cap}
+                      onBlur={(e) => changeTheaterCap(p.id, e.target.value)}
+                      className="w-14 bg-gray-800 text-white text-center rounded-lg px-1.5 py-1 text-xs font-mono border border-gray-700 focus:border-gray-500 focus:outline-none"
+                    />
+                  </label>
+                  {p.email !== ADMIN_EMAIL && (
+                    <button
+                      onClick={() => remove(p)}
+                      disabled={pending === p.id}
+                      className="text-xs text-red-400 hover:text-red-300 transition-colors disabled:opacity-50"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           ))}

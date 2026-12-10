@@ -319,7 +319,13 @@ function MainApp({ initialProfile, onSignOut, onRestartOnboarding }) {
 
   async function followPeeked() {
     const theater = peek.theater
-    await followTheater(supabase, theater.amc_id)
+    try {
+      await followTheater(supabase, theater.amc_id)
+    } catch (e) {
+      console.error('[theaters] follow failed', e)
+      window.alert(e.message?.includes('theater limit') ? e.message : 'Could not follow theater. Try again.')
+      return
+    }
     removeRecentPeek(theater.amc_id)
     setFollowedTheaters((prev) => [...(prev || []), theater])
     triggerShowtimeFetch(supabase, theater.amc_id).catch((e) => console.error('[theaters] fetch trigger failed', e))

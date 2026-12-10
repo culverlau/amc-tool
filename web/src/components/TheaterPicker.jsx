@@ -10,6 +10,7 @@ export default function TheaterPicker({ followed, onFollowedChange, onPeek, onCl
   const [pending, setPending] = useState(null) // amc_id currently being toggled
   const [fetching, setFetching] = useState(null) // amc_id currently triggering a fetch
   const [fetchStatus, setFetchStatus] = useState({}) // amc_id -> 'requested' | 'failed'
+  const [followError, setFollowError] = useState(null)
 
   useEffect(() => {
     document.body.style.overflow = 'hidden'
@@ -33,6 +34,7 @@ export default function TheaterPicker({ followed, onFollowedChange, onPeek, onCl
 
   async function toggle(theater) {
     setPending(theater.amc_id)
+    setFollowError(null)
     try {
       if (followedIds.has(theater.amc_id)) {
         await unfollowTheater(supabase, theater.amc_id)
@@ -44,6 +46,7 @@ export default function TheaterPicker({ followed, onFollowedChange, onPeek, onCl
       }
     } catch (e) {
       console.error('[theaters] toggle failed', e)
+      setFollowError(e.message?.includes('theater limit') ? e.message : 'Could not update theaters. Try again.')
     } finally {
       setPending(null)
     }
@@ -85,6 +88,7 @@ export default function TheaterPicker({ followed, onFollowedChange, onPeek, onCl
           onChange={(e) => setQuery(e.target.value)}
           className="w-full bg-gray-800 text-sm text-gray-200 placeholder-gray-500 px-3 py-2.5 rounded-lg border border-transparent focus:border-gray-600 focus:outline-none"
         />
+        {followError && <p className="text-red-400 text-xs mt-2">{followError}</p>}
       </div>
 
       <div className="overflow-y-auto overscroll-contain flex-1 min-h-0">

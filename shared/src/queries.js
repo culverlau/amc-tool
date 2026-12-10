@@ -368,7 +368,7 @@ export async function removeWebPushSubscription(sb, id) {
 export async function listAllProfiles(sb) {
   const { data, error } = await sb
     .from('profiles')
-    .select('id, email, display_name, status, snipe_cap, created_at')
+    .select('id, email, display_name, status, snipe_cap, theater_cap, created_at')
     .order('created_at', { ascending: false })
   if (error) throw error
   return data || []
@@ -382,6 +382,22 @@ export async function updateUserStatus(sb, userId, status) {
 export async function updateUserSnipeCap(sb, userId, snipeCap) {
   const { error } = await sb.from('profiles').update({ snipe_cap: snipeCap }).eq('id', userId)
   if (error) throw error
+}
+
+export async function updateUserTheaterCap(sb, userId, theaterCap) {
+  const { error } = await sb.from('profiles').update({ theater_cap: theaterCap }).eq('id', userId)
+  if (error) throw error
+}
+
+export async function deleteUser(sb, userId) {
+  const { error } = await sb.rpc('admin_delete_user', { target: userId })
+  if (error) throw error
+}
+
+export async function getUserStats(sb) {
+  const { data, error } = await sb.rpc('admin_user_stats')
+  if (error) throw error
+  return data || []
 }
 
 export async function getAppSettings(sb) {
