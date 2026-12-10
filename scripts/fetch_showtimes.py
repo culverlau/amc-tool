@@ -13,9 +13,11 @@ downloads the theaters its user actually follows.
 """
 
 import argparse
+import faulthandler
 import json
 import os
 import re
+import signal
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -53,6 +55,10 @@ PEEK_DAYS = 7
 # just a warning; a long streak means the key is bad or we're being blocked.
 MAX_CONSECUTIVE_FAILURES = 5
 
+# Backstops so one misbehaving theater can't stall a run forever.
+MAX_PAGES = 30
+MAX_THEATER_SECONDS = 20 * 60
+
 
 class TheaterFetchError(RuntimeError):
     """A theater's fetch was too broken to trust. Its Storage file is left
@@ -66,13 +72,17 @@ def _parse_lang_from_attr_name(name):
 
 def fetch_movie(movie_id):
     import requests
+    t0 = time.monotonic()
+    print(f'    GET movie {movie_id} ...', end=' ', flush=True)
     try:
-        r = requests.get(f"{BASE}/v2/movies/{movie_id}", headers=HEADERS, timeout=15)
+        r = requests.get(f"{BASE}/v2/movies/{movie_id}", headers=HEADERS, timeout=(10, 15))
+        print(f'{r.status_code} in {time.monotonic() - t0:.1f}s', flush=True)
         if r.status_code != 200:
             print(f'Warning: fetch_movie {movie_id} got HTTP {r.status_code}')
             return {}
         return r.json()
     except requests.Timeout:
+        print(f'timed out after {time.monotonic() - t0:.1f}s', flush=True)
         print(f'Warning: fetch_movie {movie_id} timed out')
         return {}
     except Exception as e:
@@ -85,15 +95,21 @@ def fetch_showtimes(theater_id, date_str):
     """Returns (showtimes, ok). ok is False when the day couldn't be fetched
     (as opposed to AMC genuinely having no showtimes, which is a 404/empty)."""
     showtimes = []
+    seen_ids = set()
     page = 1
     while True:
         url = f"{BASE}/v2/theatres/{theater_id}/showtimes/{date_str}?pageSize=100&pageNumber={page}"
+        t0 = time.monotonic()
+        print(f'    GET showtimes {date_str} page {page} ...', end=' ', flush=True)
         try:
-            resp = requests.get(url, headers=HEADERS, timeout=15)
+            resp = requests.get(url, headers=HEADERS, timeout=(10, 15))
+            print(f'{resp.status_code} in {time.monotonic() - t0:.1f}s', flush=True)
         except requests.Timeout:
+            print(f'timed out after {time.monotonic() - t0:.1f}s', flush=True)
             print(f'Warning: fetch_showtimes theater={theater_id} {date_str} timed out')
             return showtimes, False
         except Exception as e:
+            print(f'failed after {time.monotonic() - t0:.1f}s', flush=True)
             print(f'Warning: fetch_showtimes theater={theater_id} {date_str} failed: {e}')
             return showtimes, False
         if resp.status_code == 404:
@@ -103,8 +119,15 @@ def fetch_showtimes(theater_id, date_str):
             return showtimes, False
         data = resp.json()
         batch = data.get("_embedded", {}).get("showtimes", [])
-        showtimes.extend(batch)
+        new = [s for s in batch if s.get("id") not in seen_ids]
+        seen_ids.update(s.get("id") for s in new)
+        showtimes.extend(new)
         if len(batch) < 100:
+            break
+        # A full page that adds nothing new means AMC is ignoring pageNumber
+        # and re-serving the same page; looping on it would never terminate.
+        if not new or page >= MAX_PAGES:
+            print(f'Warning: fetch_showtimes theater={theater_id} {date_str} stopped paging at page {page} (new={len(new)})')
             break
         page += 1
     return showtimes, True
@@ -183,8 +206,13 @@ def fetch_theater(theater_id, theater_name, movie_cache, max_days=None):
     days_checked = 0
     ok_days = 0
     consecutive_failures = 0
+    started = time.monotonic()
 
     for offset in range(max_days or MAX_DAYS):
+        if time.monotonic() - started > MAX_THEATER_SECONDS:
+            raise TheaterFetchError(f"exceeded {MAX_THEATER_SECONDS}s budget at day {offset}")
+        if offset % 30 == 0:
+            print(f'  day {offset}, {int(time.monotonic() - started)}s elapsed', flush=True)
         d = today + timedelta(days=offset)
         date_str = d.strftime("%Y-%m-%d")
         days_checked = offset + 1
@@ -363,6 +391,13 @@ def run(theater_overrides=None, dry_run=False, save_local=None, peek=False):
 
 
 def main():
+    # Self-diagnosis for hangs: print every thread's stack if we've been
+    # running 5 minutes (repeating), and on SIGTERM/SIGINT (what a cancelled or
+    # timed-out Actions job sends), so a stall shows the exact line it's stuck on.
+    faulthandler.dump_traceback_later(300, repeat=True)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        faulthandler.register(sig, all_threads=True, chain=True)
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--theater-ids", help="comma-separated AMC theater ids, bypassing the Supabase follower query")
     ap.add_argument("--dry-run", action="store_true", help="fetch and report, skip Storage upload")
