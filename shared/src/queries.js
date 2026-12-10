@@ -400,6 +400,12 @@ export async function getUserStats(sb) {
   return data || []
 }
 
+export async function getTheaterFollows(sb) {
+  const { data, error } = await sb.rpc('admin_theater_follows')
+  if (error) throw error
+  return data || []
+}
+
 export async function getAppSettings(sb) {
   const { data, error } = await sb.from('app_settings').select('*').single()
   if (error) throw error

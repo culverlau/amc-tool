@@ -6,6 +6,7 @@ import {
   updateUserTheaterCap,
   deleteUser,
   getUserStats,
+  getTheaterFollows,
   getAppSettings,
   updateAppSettings,
 } from '@amc/shared'
@@ -160,12 +161,17 @@ function UsersSection() {
   const [profiles, setProfiles] = useState(null)
   const [pending, setPending] = useState(null)
   const [stats, setStats] = useState({}) // user_id -> usage counts
+  const [follows, setFollows] = useState([]) // one row per (user, theater) follow
+  const [error, setError] = useState(null)
 
   function load() {
     listAllProfiles(supabase).then(setProfiles).catch(() => setProfiles([]))
     getUserStats(supabase)
       .then((rows) => setStats(Object.fromEntries(rows.map((r) => [r.user_id, r]))))
       .catch((e) => console.error('[admin] user stats failed', e))
+    getTheaterFollows(supabase)
+      .then(setFollows)
+      .catch((e) => console.error('[admin] theater follows failed', e))
   }
 
   useEffect(load, [])
@@ -203,11 +209,13 @@ function UsersSection() {
   async function remove(p) {
     if (!window.confirm(`Remove ${p.email}? This deletes their account, theaters, watchlist and alerts.`)) return
     setPending(p.id)
+    setError(null)
     try {
       await deleteUser(supabase, p.id)
       load()
     } catch (e) {
       console.error('[admin] delete user failed', e)
+      setError(`Could not remove ${p.email}: ${e.message}`)
     } finally {
       setPending(null)
     }
@@ -218,12 +226,21 @@ function UsersSection() {
   const waitlisted = profiles.filter((p) => p.status === 'waitlisted')
   const weekAgo = Date.now() - 7 * 24 * 3600 * 1000
   const rows = Object.values(stats)
+  const theatersByUser = {}
+  const followersByTheater = {}
+  for (const f of follows) {
+    ;(theatersByUser[f.user_id] ||= []).push(f.name)
+    const t = (followersByTheater[f.amc_id] ||= { name: f.name, city: f.city, state: f.state, count: 0 })
+    t.count += 1
+  }
+  const theaterList = Object.values(followersByTheater).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
   const summary = [
     ['Users', profiles.length],
     ['Active', profiles.filter((p) => p.status === 'active').length],
     ['Waitlisted', waitlisted.length],
     ['New (7d)', profiles.filter((p) => new Date(p.created_at).getTime() > weekAgo).length],
-    ['Theater follows', rows.reduce((n, r) => n + Number(r.theaters), 0)],
+    ['Theater follows', follows.length],
+    ['Distinct theaters', new Set(follows.map((f) => f.amc_id)).size],
     ['Active snipes', rows.reduce((n, r) => n + Number(r.active_snipes), 0)],
     ['Alerts (30d)', rows.reduce((n, r) => n + Number(r.alerts_30d), 0)],
   ]
@@ -241,6 +258,22 @@ function UsersSection() {
           ))}
         </div>
       </section>
+
+      {error && <p className="text-red-400 text-sm">{error}</p>}
+
+      {theaterList.length > 0 && (
+        <section>
+          <h3 className="text-xs text-gray-500 uppercase tracking-wider mb-3">Followed theaters ({theaterList.length})</h3>
+          <div className="bg-gray-900 border border-gray-800 rounded-xl divide-y divide-gray-800">
+            {theaterList.map((t) => (
+              <div key={t.name} className="flex items-center justify-between gap-3 px-3 py-2">
+                <p className="text-gray-300 text-sm truncate">{t.name} <span className="text-gray-600 text-xs">{t.city}, {t.state}</span></p>
+                <span className="text-gray-500 text-xs font-mono flex-shrink-0">{t.count} {t.count === 1 ? 'follower' : 'followers'}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {waitlisted.length > 0 && (
         <section>
@@ -274,6 +307,9 @@ function UsersSection() {
                 <div className="min-w-0">
                   <p className="text-gray-200 text-sm truncate">{p.display_name || p.email}</p>
                   <p className="text-gray-600 text-xs">{p.email} · {p.status} · joined {new Date(p.created_at).toLocaleDateString()}</p>
+                  {theatersByUser[p.id] && (
+                    <p className="text-gray-600 text-xs">{theatersByUser[p.id].join(', ')}</p>
+                  )}
                   {stats[p.id] && (
                     <p className="text-gray-600 text-xs">
                       {stats[p.id].theaters} theaters · {stats[p.id].active_snipes} snipes · {stats[p.id].wishlist} wishlisted · {stats[p.id].alerts_30d} alerts (30d)
